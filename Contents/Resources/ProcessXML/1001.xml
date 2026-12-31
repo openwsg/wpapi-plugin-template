@@ -1,0 +1,56 @@
+<?xml version='1.0' encoding='utf-8'?>
+<ComponentDefinitions>
+  <!-- Sample-rate window: MinSampleRate=44100 (plugin.yaml min_sample_rate & plugin_spec.h), MaxSampleRate=96000 -->
+  <SubComponent>
+    <SubComponentType Name="StarterGain">'TPLM'</SubComponentType>
+    <ProcessCodeMatch>
+      <thng>'raPI'</thng>
+      <ProcessCodeDescriptionID>bus_TPLM</ProcessCodeDescriptionID>
+      <ProcessCodeDescriptionID final="yes">code_TPLM</ProcessCodeDescriptionID>
+    </ProcessCodeMatch>
+    <ProcessCodeMatch>
+      <thng>'nsPI'</thng>
+      <ProcessCodeDescriptionID>bus_TPLM</ProcessCodeDescriptionID>
+      <ProcessCodeDescriptionID final="yes">code_TPLM</ProcessCodeDescriptionID>
+    </ProcessCodeMatch>
+  </SubComponent>
+  <ProcessCodeDescription ID="bus_TPLM">
+    <NumInputs>1</NumInputs>
+    <NumOutputs>1</NumOutputs>
+    <NumSideChainInputs>0</NumSideChainInputs>
+  </ProcessCodeDescription>
+  <ProcessCodeDescription ID="code_TPLM">
+    <ProcessFunctionName>SFTP</ProcessFunctionName>
+    <MaxSampleRate>96000</MaxSampleRate>
+    <MIDIInput>false</MIDIInput>
+    <resID>1001</resID>
+    <Coefs>4</Coefs>
+    <States>6</States>
+  </ProcessCodeDescription>
+  <SubComponent>
+    <SubComponentType Name="StarterGain">'TPLS'</SubComponentType>
+    <ProcessCodeMatch>
+      <thng>'raPI'</thng>
+      <ProcessCodeDescriptionID>bus_TPLS</ProcessCodeDescriptionID>
+      <ProcessCodeDescriptionID final="yes">code_TPLS</ProcessCodeDescriptionID>
+    </ProcessCodeMatch>
+    <ProcessCodeMatch>
+      <thng>'nsPI'</thng>
+      <ProcessCodeDescriptionID>bus_TPLS</ProcessCodeDescriptionID>
+      <ProcessCodeDescriptionID final="yes">code_TPLS</ProcessCodeDescriptionID>
+    </ProcessCodeMatch>
+  </SubComponent>
+  <ProcessCodeDescription ID="bus_TPLS">
+    <NumInputs>2</NumInputs>
+    <NumOutputs>2</NumOutputs>
+    <NumSideChainInputs>0</NumSideChainInputs>
+  </ProcessCodeDescription>
+  <ProcessCodeDescription ID="code_TPLS">
+    <ProcessFunctionName>SFTP</ProcessFunctionName>
+    <MaxSampleRate>96000</MaxSampleRate>
+    <MIDIInput>false</MIDIInput>
+    <resID>1001</resID>
+    <Coefs>4</Coefs>
+    <States>6</States>
+  </ProcessCodeDescription>
+</ComponentDefinitions>

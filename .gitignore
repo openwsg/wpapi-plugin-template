@@ -1,0 +1,11 @@
+# Build, packaging, and local SDK checkout directories
+/build/
+/dist/
+/third_party/
+
+# Explicitly track V17 bundle PNG assets
+!Contents/Resources/PNG_/30000.png
+
+# OS / editor noise
+.DS_Store
+Thumbs.db

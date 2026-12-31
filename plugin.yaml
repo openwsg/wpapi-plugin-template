@@ -1,0 +1,19 @@
+schema: 1
+plugin_id: TPL0
+template_placeholder: true
+repository: openwsg/wpapi-plugin-template
+bundle_name: StarterGain.bundle
+release_zip: StarterGain-release.zip
+compute:
+  topology: sample_block
+  backends: [host_cpu_direct]
+  fault_policy: bypass_dry
+  delay_samples: 0
+dsp:
+  mode: direct
+  entry: src/process.c
+  xlav: true
+  min_sample_rate: 44100
+  cxx_standard: 17
+  include_dirs:
+    - .

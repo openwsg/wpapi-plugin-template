@@ -1,0 +1,8 @@
+STARTERGAIN_IID:
+  name: StarterGain
+  vendor: OpenWSG
+  version: 17.2.0.1
+  guid: 00000000-0000-4000-8000-54504c300000
+  BUILD_ID: 1
+  install_sources:
+  - Plugins/StarterGain.bundle

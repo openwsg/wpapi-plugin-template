@@ -1,0 +1,245 @@
+name: OpenWSG Pure Server Plugin Template CI
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ "v*" ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  static-guard:
+    name: Zero-Secret Static Guard (40-Hex SDK Lock, Zero .py, Pure Linux DSP)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout plugin repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Verify 40-hex sdk_lock.json, zero .py/.sh files, required product files, LF endings, and pure Linux DSP
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -O -B - <<'PY'
+          import json, pathlib, re, subprocess
+
+          root = pathlib.Path(".").resolve()
+          tracked = [
+              root / ln
+              for ln in subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+              if ln.strip()
+          ]
+
+          def no_dup(pairs):
+              d = {}
+              for k, v in pairs:
+                  if k in d:
+                      raise SystemExit(f"Duplicate JSON key in sdk_lock.json: {k!r}")
+                  d[k] = v
+              return d
+
+          lock_path = root / "sdk_lock.json"
+          if not lock_path.is_file():
+              raise SystemExit("Missing sdk_lock.json")
+          lock = json.loads(lock_path.read_text(encoding="utf-8"), object_pairs_hook=no_dup)
+          if not isinstance(lock, dict):
+              raise SystemExit("sdk_lock.json must be a JSON object")
+          allowed = {"repository", "sdk_commit", "sdk_archive_sha256"}
+          if set(lock) - allowed or not ({"repository", "sdk_commit"} <= set(lock)):
+              raise SystemExit(f"Invalid sdk_lock.json keys: {sorted(lock)}")
+          if lock["repository"] != "openwsg/wpapi-sdk":
+              raise SystemExit(f"Invalid sdk_lock.json repository: {lock['repository']!r}")
+          if not isinstance(lock["sdk_commit"], str) or not re.fullmatch(r"[0-9a-f]{40}", lock["sdk_commit"]):
+              raise SystemExit(f"sdk_lock.json sdk_commit must be 40-char lowercase hex: {lock['sdk_commit']!r}")
+          if "sdk_archive_sha256" in lock and (
+              not isinstance(lock["sdk_archive_sha256"], str)
+              or not re.fullmatch(r"[0-9a-f]{64}", lock["sdk_archive_sha256"])
+          ):
+              raise SystemExit(f"sdk_lock.json sdk_archive_sha256 must be 64-char lowercase hex: {lock['sdk_archive_sha256']!r}")
+
+          script_files = [
+              p.relative_to(root).as_posix()
+              for p in root.rglob("*")
+              if p.is_file()
+              and p.suffix in {".py", ".sh"}
+              and ".git" not in p.parts
+              and "third_party" not in p.parts
+          ]
+          if script_files:
+              raise SystemExit(f"Forbidden Python/shell files in Pure Server plugin repo: {script_files}")
+
+          required_product_files = (
+              "plugin.yaml",
+              "layout.h",
+              "plugin_spec.h",
+              "src/process.c",
+              "Contents/Info.xml",
+              "Contents/manifest.yaml",
+              "Contents/Resources/AlgXML/1001.xml",
+              "Contents/Resources/ParamXML/1000.xml",
+              "Contents/Resources/GUIXML/1000.xml",
+              "Contents/Resources/ProcessXML/1001.xml",
+              "Contents/Resources/Presets/1000.xml",
+          )
+          for req in required_product_files:
+              if not (root / req).is_file():
+                  raise SystemExit(f"Missing required Pure Server product file: {req}")
+          for forbidden in ("project", "tools", "tests", "plugin_config.json"):
+              if (root / forbidden).exists():
+                  raise SystemExit(f"Forbidden legacy path present: {forbidden}")
+
+          win_re = re.compile(r"^\s*#\s*(?:if|ifdef|ifndef|elif)\b[^\n]*\b(?:_WIN32|_WIN64|WIN32|WSG_WINDOWS_V17)\b", re.M)
+          win_tok_re = re.compile(r"\b(?:_WIN32|_WIN64|WSG_WINDOWS_V17)\b")
+          text_exts = {".c", ".cpp", ".cc", ".h", ".hpp", ".inc", ".md", ".json", ".yaml", ".yml", ".xml", ".txt", ".sh"}
+          for p in tracked:
+              rel = p.relative_to(root).as_posix()
+              if p.suffix in text_exts or p.name in {".gitignore", ".gitattributes"}:
+                  if b"\r\n" in p.read_bytes():
+                      raise SystemExit(f"CRLF line endings detected in {rel}")
+              if rel.startswith("src/") or p.suffix in {".c", ".cpp", ".h", ".hpp", ".inc"}:
+                  txt = p.read_text(encoding="utf-8")
+                  if win_re.search(txt) or win_tok_re.search(txt):
+                      raise SystemExit(f"Forbidden Windows macro branch in Pure Linux DSP source/header: {rel}")
+
+          print(f"static-guard passed: sdk_commit={lock['sdk_commit']}, script_files=0, product_files={len(required_product_files)}, tracked_files={len(tracked)}")
+          PY
+
+  linux-pure-server-gate:
+    name: Single-Host Linux Pure Server Build, RT Replay & Admission Gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    needs: [ static-guard ]
+    steps:
+      - name: Checkout plugin repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Linux GCC, MinGW-w64 Win64 cross-compiler & system PyYAML
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc g++ binutils gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 python3-yaml
+
+      - name: Checkout locked openwsg/wpapi-sdk via ephemeral deploy key
+        shell: bash
+        env:
+          OPENWSG_SDK_DEPLOY_KEY: ${{ secrets.OPENWSG_SDK_DEPLOY_KEY }}
+          SDK_LOCK_FILE: sdk_lock.json
+          SDK_DEST_DIR: third_party/wpapi-sdk
+        run: |
+          set -euo pipefail
+          SDK_COMMIT="$(python3 -O -B - "${SDK_LOCK_FILE}" <<'PY'
+          import json, pathlib, re, sys
+          def no_dup(pairs):
+              obj = dict(pairs)
+              if len(obj) != len(pairs):
+                  raise SystemExit("Duplicate JSON key in sdk_lock.json")
+              return obj
+          doc = json.loads(pathlib.Path(sys.argv[1]).read_bytes().decode("utf-8"), object_pairs_hook=no_dup)
+          if not isinstance(doc, dict) or doc.get("repository") != "openwsg/wpapi-sdk":
+              raise SystemExit(f"Invalid sdk_lock.json repository in {sys.argv[1]}")
+          sha = doc.get("sdk_commit")
+          if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
+              raise SystemExit(f"Invalid 40-hex sdk_commit in {sys.argv[1]}: {sha!r}")
+          print(sha)
+          PY
+          )"
+          rm -rf "${SDK_DEST_DIR}"
+          git init -q "${SDK_DEST_DIR}"
+          if [ -n "${OPENWSG_SDK_DEPLOY_KEY:-}" ]; then
+            KEY_FILE="$(mktemp)"
+            KNOWN_HOSTS_FILE="$(mktemp)"
+            cleanup() {
+              rm -f "${KEY_FILE}" "${KNOWN_HOSTS_FILE}"
+            }
+            trap cleanup EXIT
+            chmod 600 "${KEY_FILE}" "${KNOWN_HOSTS_FILE}"
+            python3 -O -B - "${KEY_FILE}" <<'PY'
+          import base64, os, pathlib, sys
+          raw = os.environ["OPENWSG_SDK_DEPLOY_KEY"].lstrip("\ufeff").strip()
+          if raw and not raw.startswith("-----BEGIN"):
+              raw = base64.b64decode(raw).decode("utf-8").lstrip("\ufeff").strip()
+          if "\\n" in raw and "\n" not in raw:
+              raw = raw.replace("\\n", "\n")
+          lines = [ln.strip() for ln in raw.replace("\r\n", "\n").replace("\r", "\n").split("\n") if ln.strip()]
+          pathlib.Path(sys.argv[1]).write_bytes(("\n".join(lines) + "\n").encode("ascii"))
+          PY
+            chmod 600 "${KEY_FILE}"
+            unset OPENWSG_SDK_DEPLOY_KEY
+            if ! ssh-keygen -y -P "" -f "${KEY_FILE}" >/dev/null; then
+              echo "::error::OPENWSG_SDK_DEPLOY_KEY failed ssh-keygen -y validation"
+              exit 1
+            fi
+            ssh-keyscan -H -t ed25519,rsa github.com > "${KNOWN_HOSTS_FILE}" 2>/dev/null
+            git -C "${SDK_DEST_DIR}" remote add origin git@github.com:openwsg/wpapi-sdk.git
+            GIT_SSH_COMMAND="ssh -i \"${KEY_FILE}\" -o IdentitiesOnly=yes -o UserKnownHostsFile=\"${KNOWN_HOSTS_FILE}\" -o StrictHostKeyChecking=yes" \
+              git -C "${SDK_DEST_DIR}" fetch --quiet --depth 1 origin "${SDK_COMMIT}"
+            rm -f "${KEY_FILE}" "${KNOWN_HOSTS_FILE}"
+            test ! -e "${KEY_FILE}" && test ! -e "${KNOWN_HOSTS_FILE}"
+          else
+            git -C "${SDK_DEST_DIR}" remote add origin https://github.com/openwsg/wpapi-sdk.git
+            git -C "${SDK_DEST_DIR}" fetch --quiet --depth 1 origin "${SDK_COMMIT}"
+          fi
+          git -C "${SDK_DEST_DIR}" checkout --quiet --detach FETCH_HEAD
+          ACTUAL_COMMIT="$(git -C "${SDK_DEST_DIR}" rev-parse HEAD)"
+          if [ "${ACTUAL_COMMIT}" != "${SDK_COMMIT}" ]; then
+            echo "::error::SDK commit mismatch: expected ${SDK_COMMIT}, got ${ACTUAL_COMMIT}"
+            exit 1
+          fi
+          echo "Checked out locked openwsg/wpapi-sdk at ${ACTUAL_COMMIT}."
+
+      - name: Run Pure Server hygiene, lock check, single-host build, baseline admission & TPL0 negative check
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PYTHONPATH="$PWD/third_party/wpapi-sdk"
+
+          python3 -O -B -m wsg_sdk hygiene --repo . --tracked-only
+          python3 -O -B -m wsg_sdk locate --sdk third_party/wpapi-sdk --lock sdk_lock.json
+          python3 -O -B -m wsg_sdk build . --out build/release --profile release --pack-zip --verify-negatives
+          python3 -O -B -m wsg_sdk admit build/release/StarterGain-release.zip \
+            --provenance build/release/provenance.json \
+            --out build/release/baseline_report.json
+
+          python3 -O -B - build/release/baseline_report.json <<'PY'
+          import json, pathlib, sys
+          rep = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+          stage = rep.get("qualification_stage")
+          scope = (rep.get("provenance") or {}).get("verification_scope")
+          if not rep.get("admitted") or stage != "offline_ok" or scope != "baseline_template":
+              raise SystemExit(f"Unexpected baseline report: admitted={rep.get('admitted')}, stage={stage!r}, scope={scope!r}")
+          print(f"Verified baseline_report.json: qualification_stage={stage}, verification_scope={scope}")
+          PY
+
+          cat <<'JSON' > /tmp/non_tpl_registry.json
+          {"schema":1,"plugins":[{"repository":"openwsg/wpapi-sdk","family":"SFFL","bundle":"OpenWSG Mini Filter.bundle","guid":"805b3b0d-6f40-4300-a84c-293ae5b6ead4","components":{"SFLM":"RunSFFL1","SFLS":"RunSFFL2"},"capabilities":{"topology":"sample_block","fault_policy":"bypass_dry","stateful":true}}],"retired":[]}
+          JSON
+          set +e
+          python3 -O -B -m wsg_sdk admit build/release/StarterGain-release.zip \
+            --provenance build/release/provenance.json \
+            --registry /tmp/non_tpl_registry.json
+          NEG_RC=$?
+          set -e
+          rm -f /tmp/non_tpl_registry.json
+          if [ "$NEG_RC" -eq 0 ]; then
+            echo "::error::Marketplace admission unexpectedly accepted TPL0 template placeholder!"
+            exit 1
+          fi
+          echo "Verified mandatory negative check: TPL0 rejected from marketplace admission (rc=$NEG_RC)"
+
+      - name: Upload verified StarterGain release archive, provenance, and baseline admission report
+        uses: actions/upload-artifact@v4
+        with:
+          name: startergain-pure-server-release
+          path: |
+            build/release/StarterGain-release.zip
+            build/release/provenance.json
+            build/release/baseline_report.json
+          retention-days: 30
+          if-no-files-found: error

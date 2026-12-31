@@ -1,0 +1,10 @@
+<?xml version='1.0' encoding='utf-8'?>
+<cALGORITHMs>
+  <cALGORITHM>
+    <AlgType>'TPL0'</AlgType>
+    <AlgName>StarterGain</AlgName>
+  </cALGORITHM>
+  <cALGORITHM SubComp="TPLM,TPLS">
+    <Relation ID="1" />
+  </cALGORITHM>
+</cALGORITHMs>
